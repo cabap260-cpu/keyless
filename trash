@@ -1,0 +1,899 @@
+--[[ ================================================================
+     TrashHub  REBUILD   |   Blox Fruits
+     ----------------------------------------------------------------
+     + Không key  -  mở lên là chạy
+     + Không webhook  -  đã bỏ sạch, không gửi gì ra ngoài
+     + M1 full: Sword / Gun / Melee / Fruit
+    + Tầm bắt mục tiêu (MaxRange) - mặc định 400 studs, bấm nút Range để đổi tới FULL MAP
+    + Bảng chẩn đoán: hiện tổng người chơi / cùng team / ngoài tầm / gần nhất bao xa
+     + Giữ nguyên cấu trúc Config cũ (paste config của mày vào __CFG__)
+     ================================================================ ]]
+
+--========================= SERVICES =========================
+local Players      = game:GetService("Players")
+local RS           = game:GetService("ReplicatedStorage")
+local VIM          = game:GetService("VirtualInputManager")
+local VU           = game:GetService("VirtualUser")
+local RunService   = game:GetService("RunService")
+local Lighting     = game:GetService("Lighting")
+local UIS          = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local LP           = Players.LocalPlayer
+
+--========================= CONFIG =========================
+-- Dán nguyên cái config cũ của mày vào đây (nhớ bỏ WebhookURL đi, không dùng nữa)
+getgenv().Config = getgenv().Config or {
+    SelectTeam       = "Pirates",   -- "Pirates" | "Marines"
+    Mode             = "InfRange",  -- "InfRange" | "Blatant" | "Legit"
+    InfRangeResetCD  = true,
+    TweenSpeed       = 220,
+    MaxRange         = 400,   -- Bán kính bắt mục tiêu (studs). 0 = không giới hạn (full map)
+    TeamCheck        = false, -- true = bỏ qua người cùng team (game vốn không cho đánh cùng team)
+    LowHp            = 4000,
+    UsePortalC       = false,
+    InstallTpGravity = false,
+    BoostFPS         = true,
+    AutoV3           = true,
+    AutoV4           = true,
+    UseM1            = true,
+    UseM1Gun         = true,
+    Region           = "Singapore",
+    SkipRace         = {},
+    IgnoredFruits    = {
+        ["Portal"] = false, ["Kitsune"] = false, ["Dragon"]  = false, ["Tiger"]   = false,
+        ["T-Rex"]  = false, ["Mammoth"] = false, ["Yeti"]    = false, ["Buddha"]  = false,
+        ["Control"]= false, ["Dough"]   = false, ["Pain"]    = false, ["Gas"]     = false,
+    },
+    Weapons = {
+        Enabled = true,
+        Sword   = { Enabled = true, Name = "Buddy Sword" },
+        Gun     = { Enabled = true, Name = "Venom Bow"   },
+    },
+    Accessory = { Mode = "Disabled", Name = "" },
+    Skills = {
+        ["Fruit"] = {
+            ["Enable"] = true,
+            ["Z"] = { ["Enable"] = false, ["HoldTime"] = 0.06, ["Priority"] = 0 },
+            ["X"] = { ["Enable"] = true,  ["HoldTime"] = 0.06, ["Priority"] = 2 },
+            ["C"] = { ["Enable"] = true,  ["HoldTime"] = 0.06, ["Priority"] = 9 },
+            ["V"] = { ["Enable"] = true,  ["HoldTime"] = 0.06, ["Priority"] = 1 },
+            ["F"] = { ["Enable"] = false, ["HoldTime"] = 0.06, ["Priority"] = 0 },
+        },
+        ["Sword"] = {
+            ["Enable"] = true,
+            ["Z"] = { ["Enable"] = true, ["HoldTime"] = 0.06, ["Priority"] = 3 },
+            ["X"] = { ["Enable"] = true, ["HoldTime"] = 0.06, ["Priority"] = 8 },
+        },
+        ["Melee"] = {
+            ["Enable"] = true,
+            ["Z"] = { ["Enable"] = true, ["HoldTime"] = 0.06, ["Priority"] = 5 },
+            ["X"] = { ["Enable"] = true, ["HoldTime"] = 0.06, ["Priority"] = 7 },
+            ["C"] = { ["Enable"] = true, ["HoldTime"] = 0.06, ["Priority"] = 6 },
+        },
+        ["Gun"] = {
+            ["Enable"] = true,
+            ["Z"] = { ["Enable"] = false, ["HoldTime"] = 0.06, ["Priority"] = 0 },
+            ["X"] = { ["Enable"] = true,  ["HoldTime"] = 0.06, ["Priority"] = 4 },
+        },
+    },
+}
+local C = getgenv().Config
+
+--========================= STATE =========================
+local S = {
+    AutoBounty = true,
+    M1         = C.UseM1      ~= false,
+    GunM1      = C.UseM1Gun   ~= false,
+    AutoV3     = C.AutoV3     ~= false,
+    AutoV4     = C.AutoV4     ~= false,
+    BoostFPS   = C.BoostFPS   ~= false,
+    Team       = C.SelectTeam or "Pirates",
+    Ghost      = false,   -- Tàng hình (ẩn model phía client)
+    Target     = nil,
+    LastKey    = {},
+    LastV      = 0,
+    LastGun    = 0,
+}
+
+--========================= HELPERS =========================
+local function notify(title, text, dur)
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = title or "TrashHub",
+            Text = text or "",
+            Duration = dur or 3,
+        })
+    end)
+end
+
+local function char()   return LP.Character end
+local function hum()    local c = char(); return c and c:FindFirstChildOfClass("Humanoid") end
+local function root()   local c = char(); return c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Torso")) end
+local function alive()  local h = hum(); return h and h.Health > 0 and root() ~= nil end
+local function hp()     local h = hum(); return h and h.Health or 0 end
+local function maxhp()  local h = hum(); return h and h.MaxHealth or 100 end
+local function clock()  return os.clock() end
+
+local function getBackpack()
+    return LP:FindFirstChild("Backpack")
+end
+
+local function findTool(name)
+    if not name or name == "" then return nil end
+    local c = char()
+    if c and c:FindFirstChildOfClass("Tool") and c:FindFirstChildOfClass("Tool").Name == name then
+        return c:FindFirstChildOfClass("Tool")
+    end
+    local bp = getBackpack()
+    return bp and bp:FindFirstChild(name, true) or nil
+end
+
+local function equip(name)
+    if not name or name == "" then return false end
+    local c = char()
+    if not c then return false end
+    local cur = c:FindFirstChildOfClass("Tool")
+    if cur and cur.Name == name then return true end
+    local tool = findTool(name)
+    if tool then
+        pcall(function() (hum()):EquipTool(tool) end)
+        return true
+    end
+    return false
+end
+
+local function unequip()
+    local c = char()
+    local h = hum()
+    if c and h then
+        local tool = c:FindFirstChildOfClass("Tool")
+        if tool then pcall(function() h:UnequipTools() end) end
+    end
+end
+
+local function click()
+    pcall(function()
+        VU:CaptureController()
+        VU:ClickButton1(Vector2.new(0, 0))
+    end)
+end
+
+local function press(key, hold)
+    hold = hold or 0.06
+    pcall(function()
+        VIM:SendKeyEvent(true,  key, false, game)
+        task.wait(hold)
+        VIM:SendKeyEvent(false, key, false, game)
+    end)
+end
+
+local function dist(a, b)
+    if not a or not b then return math.huge end
+    return (a - b).Magnitude
+end
+
+local function faceTo(pos)
+    local r = root()
+    if not r or not pos then return end
+    pcall(function()
+        r.CFrame = CFrame.lookAt(r.Position, Vector3.new(pos.X, r.Position.Y, pos.Z))
+    end)
+end
+
+local function tpTo(pos)
+    local r = root()
+    if not r or not pos then return end
+    pcall(function() r.CFrame = CFrame.new(pos) end)
+end
+
+local function tweenTo(pos, speed)
+    local r = root()
+    if not r or not pos then return end
+    speed = speed or C.TweenSpeed or 220
+    local d = dist(r.Position, pos)
+    if d < 1 then return end
+    local t = d / speed
+    local tw = TweenService:Create(r, TweenInfo.new(t, Enum.EasingStyle.Linear), { CFrame = CFrame.new(pos) })
+    tw:Play()
+    tw.Completed:Wait()
+end
+
+--========================= TARGET =========================
+local function getBounty(plr)
+    local ls = plr:FindFirstChild("leaderstats")
+    local b  = ls and ls:FindFirstChild("Bounty")
+    if b then
+        local n = tonumber(b.Value)
+        if n then return n end
+    end
+    -- fallback: vài bản Blox Fruits để Bounty ở attribute
+    local ok, a = pcall(function() return plr:GetAttribute("Bounty") end)
+    if ok and tonumber(a) then return tonumber(a) end
+    return 0
+end
+
+local function getTeamName(plr)
+    local t = plr.Team
+    return t and t.Name or "Neutral"
+end
+
+local function fruitSkipped(plr)
+    local data = plr:FindFirstChild("Data")
+    local f = data and data:FindFirstChild("Fruit")
+    if not f then return false end
+    local n = tostring(f.Value)
+    return C.IgnoredFruits and C.IgnoredFruits[n] == true
+end
+
+local function rootOf(plr)
+    local ch = plr and plr.Character
+    if not ch then return nil end
+    local r = ch:FindFirstChild("HumanoidRootPart")
+        or ch:FindFirstChild("UpperTorso")
+        or ch:FindFirstChild("Torso")
+    if not r then
+        local ok, pp = pcall(function() return ch.PrimaryPart end)
+        if ok and pp then r = pp end
+    end
+    return r
+end
+
+local function humOf(plr)
+    local ch = plr and plr.Character
+    if not ch then return nil end
+    return ch:FindFirstChildOfClass("Humanoid")
+end
+
+-- trả về: ok, lý do bị loại, root
+local function checkTarget(plr)
+    if not plr then return false, "nil" end
+    if plr == LP then return false, "self" end
+    if not plr.Character then return false, "nochar" end
+    local h = humOf(plr)
+    if not h then return false, "nohum" end
+    if h.Health <= 0 then return false, "dead" end
+    local r = rootOf(plr)
+    if not r then return false, "noroot" end
+
+    -- check team: chỉ lọc khi bật TeamCheck, và chỉ lọc khi cả 2 đều có team thật
+    local myTeam  = getTeamName(LP)
+    local hisTeam = getTeamName(plr)
+    if C.TeamCheck == true and S.Team ~= "FFA"
+        and myTeam ~= "Neutral" and hisTeam ~= "Neutral"
+        and myTeam == hisTeam then
+        return false, "team"
+    end
+
+    if fruitSkipped(plr) then return false, "fruit" end
+    return true, "ok", r
+end
+
+-- quét toàn bộ người chơi, trả về danh sách trong tầm + thống kê lý do loại
+local function scanTargets()
+    local list = {}
+    local st = {
+        total = 0, ok = 0, inRange = 0, out = 0,
+        team = 0, dead = 0, nochar = 0,
+        nearest = math.huge, nearestName = nil,
+    }
+    local myRoot = root()
+    if not myRoot then return list, st end
+    local mr = tonumber(C.MaxRange) or 400
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        st.total = st.total + 1
+        local okT, why, r = checkTarget(plr)
+        if okT then
+            st.ok = st.ok + 1
+            local d = dist(myRoot.Position, r.Position)
+            if d < st.nearest then
+                st.nearest = d
+                st.nearestName = plr.Name
+            end
+            if mr <= 0 or d <= mr then
+                st.inRange = st.inRange + 1
+                list[#list + 1] = { plr = plr, root = r, dist = d, bounty = getBounty(plr) }
+            else
+                st.out = st.out + 1
+            end
+        elseif why == "team" then
+            st.team = st.team + 1
+        elseif why == "dead" or why == "nohum" then
+            st.dead = st.dead + 1
+        elseif why == "nochar" or why == "noroot" then
+            st.nochar = st.nochar + 1
+        end
+    end
+
+    table.sort(list, function(a, b) return a.dist < b.dist end)
+    return list, st
+end
+
+-- cache 0.2s: mainLoop chạy 20 lần/s nhưng không cần quét lại từng đó
+local cacheList, cacheStats, cacheTime = nil, nil, -1
+local function scanCached(force)
+    local now = os.clock()
+    if cacheList and not force and (now - cacheTime) < 0.2 then
+        return cacheList, cacheStats
+    end
+    cacheList, cacheStats = scanTargets()
+    cacheTime = now
+    return cacheList, cacheStats
+end
+
+local function getTargets()
+    local l = scanCached(false)
+    return l
+end
+
+local function nearest()
+    local t = scanCached(false)
+    return t[1]
+end
+
+--========================= TEAM =========================
+local function setTeam(name)
+    local remotes = RS:FindFirstChild("Remotes")
+    local commF = remotes and remotes:FindFirstChild("CommF_")
+    if not commF then return false end
+    local ok = pcall(function() commF:InvokeServer("SetTeam", name) end)
+    if ok then
+        S.Team = name
+        C.SelectTeam = name
+        notify("TrashHub", "Đổi team → " .. name)
+    end
+    return ok
+end
+
+--========================= SKILLS =========================
+local function weaponName(slot)
+    if slot == "Sword" then return C.Weapons.Sword.Name
+    elseif slot == "Gun" then return C.Weapons.Gun.Name
+    elseif slot == "Melee" then return nil
+    elseif slot == "Fruit" then return nil end
+end
+
+local function buildSkillList()
+    local out = {}
+    local sk = C.Skills or {}
+    for slot, tbl in pairs(sk) do
+        if tbl.Enable ~= false then
+            for key, cfg in pairs(tbl) do
+                if type(cfg) == "table" and cfg.Enable then
+                    out[#out + 1] = {
+                        slot = slot, key = key,
+                        hold = cfg.HoldTime or 0.06,
+                        prio = cfg.Priority or 0,
+                    }
+                end
+            end
+        end
+    end
+    table.sort(out, function(a, b) return a.prio > b.prio end)
+    return out
+end
+
+local MELEE_NAMES = {
+    ["combat"] = true, ["black leg"] = true, ["dark step"] = true, ["electro"] = true,
+    ["fishman karate"] = true, ["superhuman"] = true, ["death step"] = true,
+    ["sharkman karate"] = true, ["electric claw"] = true, ["dragon talon"] = true,
+    ["godhuman"] = true, ["sanguine art"] = true, ["melee"] = true,
+}
+
+local function isMeleeTool(t)
+    if not t or not t:IsA("Tool") then return false end
+    local nm  = string.lower(t.Name or "")
+    local tip = string.lower(t.ToolTip or "")
+    if MELEE_NAMES[nm] then return true end
+    if tip:find("fighting") or tip:find("melee") or tip:find("combat") then return true end
+    return false
+end
+
+local function equipSlot(slot)
+    if slot == "Melee" then
+        local c = char()
+        if c then
+            local tool = c:FindFirstChildOfClass("Tool")
+            if isMeleeTool(tool) then return true end
+        end
+        local bp = getBackpack()
+        if bp then
+            for _, t in ipairs(bp:GetChildren()) do
+                if isMeleeTool(t) then
+                    pcall(function() hum():EquipTool(t) end)
+                    return true
+                end
+            end
+        end
+        return false
+    elseif slot == "Fruit" then
+        return true
+    else
+        local n = weaponName(slot)
+        if n then return equip(n) end
+        return false
+    end
+end
+
+local function castSkill(s)
+    local now = clock()
+    local last = S.LastKey[s.slot .. s.key] or 0
+    if now - last < 0.35 then return false end
+    S.LastKey[s.slot .. s.key] = now
+
+    equipSlot(s.slot)
+    task.wait(0.02)
+
+    if C.InfRangeResetCD and s.slot ~= "Melee" and s.slot ~= "Fruit" then
+        local n = weaponName(s.slot)
+        if n then
+            unequip(); task.wait(0.01); equip(n)
+        end
+    end
+
+    press(s.key:upper(), s.hold)
+    return true
+end
+
+--========================= COMBAT =========================
+local SKILLS = buildSkillList()
+local skillIdx = 1
+
+local function doCombat(target)
+    if not target or not alive() then return end
+    local tRoot = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+    if not tRoot then return end
+
+    local myRoot = root()
+    local d = dist(myRoot.Position, tRoot.Position)
+    local mr = tonumber(C.MaxRange) or 400
+    if mr > 0 and d > (mr + 10) then return end
+
+    -- áp sát theo Mode
+    if C.Mode == "Blatant" or C.Mode == "InfRange" then
+        if d > 12 then
+            local behind = tRoot.CFrame.Position + (tRoot.CFrame.LookVector * 3)
+            tweenTo(Vector3.new(behind.X, myRoot.Position.Y, behind.Z), C.TweenSpeed)
+        end
+    elseif d > 15 then
+        tweenTo(tRoot.Position, C.TweenSpeed)
+    end
+
+    faceTo(tRoot.Position)
+
+    -- Portal C teleport nếu bật
+    if C.UsePortalC and d > 200 then
+        local c = char()
+        local tool = c and c:FindFirstChildOfClass("Tool")
+        if tool and tool.Name:lower():find("portal") then
+            press("C", 0.06)
+            task.wait(0.15)
+        end
+    end
+
+    -- skill theo priority
+    if #SKILLS > 0 then
+        local s = SKILLS[skillIdx]
+        if s then
+            castSkill(s)
+            skillIdx = skillIdx % #SKILLS + 1
+        end
+    end
+
+    -- M1
+    if S.M1 then
+        if S.GunM1 and C.Weapons.Gun.Enabled then
+            local gunName = C.Weapons.Gun.Name
+            local c = char()
+            local cur = c and c:FindFirstChildOfClass("Tool")
+            if cur and cur.Name == gunName then
+                if clock() - S.LastGun > 0.25 then
+                    S.LastGun = clock()
+                    click()
+                end
+            else
+                equip(gunName)
+            end
+        else
+            click()
+        end
+    end
+
+    -- low hp
+    if hp() < (C.LowHp or 4000) and C.AutoV3 then
+        press("V", 0.06)
+    end
+end
+
+--========================= LOOPS =========================
+local function antiAFK()
+    local vu = LP:FindFirstChildOfClass("PlayerScripts")
+    pcall(function()
+        VU:CaptureController()
+        VU:ClickButton1(Vector2.new(0, 0))
+    end)
+end
+
+local function boostFPS()
+    pcall(function()
+        Lighting.GlobalShadows   = false
+        Lighting.EnvironmentDiffuseScale  = 0
+        Lighting.EnvironmentSpecularScale = 0
+        Lighting.FogEnd           = 100000
+        if settings() and settings().Rendering then
+            settings().Rendering.QualityLevel = 1
+        end
+    end)
+end
+
+local function mainLoop()
+    while true do
+        task.wait(0.05)
+        if not alive() then continue end
+
+        if S.AutoBounty then
+            local t = nearest()
+            S.Target = t and t.plr or nil
+            if t then
+                pcall(doCombat, t.plr)
+            end
+        end
+    end
+end
+
+local function raceLoop()
+    while true do
+        task.wait(1)
+        if not alive() then continue end
+        local now = clock()
+        if now - S.LastV > 3 then
+            S.LastV = now
+            if S.AutoV4 then
+                press("V", 0.06)
+            elseif S.AutoV3 then
+                press("V", 0.06)
+            end
+        end
+    end
+end
+
+--========================= TÀNG HÌNH (GHOST) =========================
+-- Lưu ý thật lòng: executor phía client KHÔNG thể làm người khác không thấy mày
+-- (server vẫn replicate nhân vật của mày). Cái này ẩn model phía mày:
+-- mày không thấy mình, ẩn tên + thanh máu + effect + tool.
+-- Dùng để quay video / chụp ảnh / đỡ vướng mắt khi bay. Không phải invis thật.
+local Ghost = { on = false, saved = {}, loop = nil, charConn = nil }
+
+local function ghostApply(char)
+    if not char then return end
+    for _, p in ipairs(char:GetDescendants()) do
+        pcall(function()
+            if p:IsA("BasePart") then
+                if Ghost.saved[p] == nil then Ghost.saved[p] = p.Transparency end
+                if p.Transparency ~= 1 then p.Transparency = 1 end
+            elseif p:IsA("Decal") or p:IsA("Texture") then
+                if Ghost.saved[p] == nil then Ghost.saved[p] = p.Transparency end
+                if p.Transparency ~= 1 then p.Transparency = 1 end
+            elseif p:IsA("BillboardGui") or p:IsA("ParticleEmitter") or p:IsA("Trail")
+                or p:IsA("Beam") or p:IsA("Smoke") or p:IsA("Fire") or p:IsA("Highlight") then
+                if Ghost.saved[p] == nil then Ghost.saved[p] = p.Enabled end
+                if p.Enabled then p.Enabled = false end
+            end
+        end)
+    end
+    local h = char:FindFirstChildOfClass("Humanoid")
+    if h then
+        if Ghost.saved[h] == nil then Ghost.saved[h] = h.DisplayDistanceType end
+        pcall(function() h.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None end)
+    end
+end
+
+local function ghostRestore()
+    for obj, v in pairs(Ghost.saved) do
+        pcall(function()
+            if obj:IsA("BasePart") or obj:IsA("Decal") or obj:IsA("Texture") then
+                obj.Transparency = v
+            elseif obj:IsA("Humanoid") then
+                obj.DisplayDistanceType = v
+            else
+                obj.Enabled = v
+            end
+        end)
+    end
+    Ghost.saved = {}
+end
+
+local function setGhost(on)
+    Ghost.on = on and true or false
+    S.Ghost  = Ghost.on
+
+    if Ghost.on then
+        if not Ghost.loop then
+            local acc = 0
+            Ghost.loop = RunService.Heartbeat:Connect(function(dt)
+                if not Ghost.on then return end
+                acc = acc + dt
+                if acc < 0.15 then return end
+                acc = 0
+                ghostApply(char())
+            end)
+        end
+        if not Ghost.charConn then
+            Ghost.charConn = LP.CharacterAdded:Connect(function(c)
+                task.wait(0.4)
+                if Ghost.on then ghostApply(c) end
+            end)
+        end
+        ghostApply(char())
+        notify("TrashHub", "Tàng Hình: ON (ẩn model phía mày)")
+    else
+        ghostRestore()
+        notify("TrashHub", "Tàng Hình: OFF")
+    end
+end
+
+--========================= GUI =========================
+local function makeGUI()
+    local old = game:GetService("CoreGui"):FindFirstChild("TrashHubGui")
+    if old then old:Destroy() end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "TrashHubGui"
+    gui.ResetOnSpawn = false
+    gui.Parent = game:GetService("CoreGui")
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(0, 250, 0, 540)
+    frame.Position = UDim2.new(0, 20, 0, 80)
+    frame.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+    frame.BorderSizePixel = 0
+    frame.Active = true
+    frame.Draggable = true
+    frame.Parent = gui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = frame
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(140, 40, 255)
+    stroke.Thickness = 1.5
+    stroke.Parent = frame
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0, 34)
+    title.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+    title.BorderSizePixel = 0
+    title.Font = Enum.Font.GothamBold
+    title.Text = "TrashHub  |  No Key"
+    title.TextColor3 = Color3.fromRGB(200, 130, 255)
+    title.TextSize = 14
+    title.Parent = frame
+    local tc = Instance.new("UICorner")
+    tc.CornerRadius = UDim.new(0, 8)
+    tc.Parent = title
+
+    local list = Instance.new("Frame")
+    list.Size = UDim2.new(1, -16, 1, -46)
+    list.Position = UDim2.new(0, 8, 0, 40)
+    list.BackgroundTransparency = 1
+    list.Parent = frame
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 6)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = list
+
+    local function addToggle(text, key, default, onChanged)
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(1, 0, 0, 30)
+        btn.BackgroundColor3 = default and Color3.fromRGB(60, 30, 90) or Color3.fromRGB(30, 30, 36)
+        btn.BorderSizePixel = 0
+        btn.Font = Enum.Font.Gotham
+        btn.TextSize = 13
+        btn.TextColor3 = Color3.fromRGB(235, 235, 240)
+        btn.Text = text .. ":  " .. (default and "ON" or "OFF")
+        btn.Parent = list
+        local c2 = Instance.new("UICorner")
+        c2.CornerRadius = UDim.new(0, 6)
+        c2.Parent = btn
+
+        btn.MouseButton1Click:Connect(function()
+            S[key] = not S[key]
+            btn.Text = text .. ":  " .. (S[key] and "ON" or "OFF")
+            btn.BackgroundColor3 = S[key] and Color3.fromRGB(60, 30, 90) or Color3.fromRGB(30, 30, 36)
+            if onChanged then pcall(onChanged, S[key]) end
+        end)
+        return btn
+    end
+
+    addToggle("Auto Bounty", "AutoBounty", S.AutoBounty)
+    addToggle("M1", "M1", S.M1)
+    addToggle("Gun M1", "GunM1", S.GunM1)
+    addToggle("Auto V3 (Race)", "AutoV3", S.AutoV3)
+    addToggle("Auto V4 (Race)", "AutoV4", S.AutoV4)
+    addToggle("Boost FPS", "BoostFPS", S.BoostFPS)
+    addToggle("Tàng Hình (ẩn model)", "Ghost", S.Ghost, function(v) setGhost(v) end)
+
+    local rangeBtn = Instance.new("TextButton")
+    rangeBtn.Size = UDim2.new(1, 0, 0, 30)
+    rangeBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
+    rangeBtn.BorderSizePixel = 0
+    rangeBtn.Font = Enum.Font.Gotham
+    rangeBtn.TextSize = 13
+    rangeBtn.TextColor3 = Color3.fromRGB(235, 235, 240)
+    rangeBtn.Text = "Range:  " .. (tonumber(C.MaxRange) == 0 and "FULL MAP" or (tostring(C.MaxRange) .. " studs"))
+    rangeBtn.Parent = list
+    local c4 = Instance.new("UICorner")
+    c4.CornerRadius = UDim.new(0, 6)
+    c4.Parent = rangeBtn
+
+    local RANGE_STEPS = { 120, 250, 400, 600, 1000, 0 }
+    rangeBtn.MouseButton1Click:Connect(function()
+        local cur = tonumber(C.MaxRange) or 400
+        local idx = 1
+        for i, v in ipairs(RANGE_STEPS) do if v == cur then idx = i break end end
+        local nxt = RANGE_STEPS[(idx % #RANGE_STEPS) + 1]
+        C.MaxRange = nxt
+        rangeBtn.Text = "Range:  " .. (nxt == 0 and "FULL MAP" or (tostring(nxt) .. " studs"))
+        local txt = (nxt == 0 and "Full map (KHÔNG giới hạn)" or (nxt .. " studs"))
+        notify("TrashHub", "Tầm bắt mục tiêu → " .. txt)
+    end)
+
+    -- bật/tắt lọc người cùng team
+    local teamChkBtn = Instance.new("TextButton")
+    teamChkBtn.Size = UDim2.new(1, 0, 0, 30)
+    teamChkBtn.BackgroundColor3 = C.TeamCheck and Color3.fromRGB(60, 30, 90) or Color3.fromRGB(30, 30, 36)
+    teamChkBtn.BorderSizePixel = 0
+    teamChkBtn.Font = Enum.Font.Gotham
+    teamChkBtn.TextSize = 13
+    teamChkBtn.TextColor3 = Color3.fromRGB(235, 235, 240)
+    teamChkBtn.Text = "Bỏ qua cùng team:  " .. (C.TeamCheck and "ON" or "OFF")
+    teamChkBtn.Parent = list
+    local c5 = Instance.new("UICorner")
+    c5.CornerRadius = UDim.new(0, 6)
+    c5.Parent = teamChkBtn
+    teamChkBtn.MouseButton1Click:Connect(function()
+        C.TeamCheck = not C.TeamCheck
+        teamChkBtn.Text = "Bỏ qua cùng team:  " .. (C.TeamCheck and "ON" or "OFF")
+        teamChkBtn.BackgroundColor3 = C.TeamCheck and Color3.fromRGB(60, 30, 90) or Color3.fromRGB(30, 30, 36)
+    end)
+
+    local teamBtn = Instance.new("TextButton")
+    teamBtn.Size = UDim2.new(1, 0, 0, 30)
+    teamBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
+    teamBtn.BorderSizePixel = 0
+    teamBtn.Font = Enum.Font.Gotham
+    teamBtn.TextSize = 13
+    teamBtn.TextColor3 = Color3.fromRGB(235, 235, 240)
+    teamBtn.Text = "Team:  " .. tostring(S.Team)
+    teamBtn.Parent = list
+    local c3 = Instance.new("UICorner")
+    c3.CornerRadius = UDim.new(0, 6)
+    c3.Parent = teamBtn
+
+    teamBtn.MouseButton1Click:Connect(function()
+        local nextTeam = (S.Team == "Pirates") and "Marines" or "Pirates"
+        setTeam(nextTeam)
+        teamBtn.Text = "Team:  " .. nextTeam
+    end)
+
+    local fail = Instance.new("TextLabel")
+    fail.Size = UDim2.new(1, 0, 0, 34)
+    fail.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+    fail.BorderSizePixel = 0
+    fail.Font = Enum.Font.Gotham
+    fail.TextSize = 10
+    fail.TextWrapped = true
+    fail.TextColor3 = Color3.fromRGB(170, 170, 180)
+    fail.TextXAlignment = Enum.TextXAlignment.Left
+    fail.Text = "Đang quét..."
+    fail.Parent = list
+    local fc = Instance.new("UICorner")
+    fc.CornerRadius = UDim.new(0, 6)
+    fc.Parent = fail
+
+    local pb = Instance.new("ScrollingFrame")
+    pb.Size = UDim2.new(1, 0, 0, 92)
+    pb.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+    pb.BorderSizePixel = 0
+    pb.ScrollBarThickness = 3
+    pb.CanvasSize = UDim2.new(0, 0, 0, 0)
+    pb.Parent = list
+    local pbc = Instance.new("UICorner")
+    pbc.CornerRadius = UDim.new(0, 6)
+    pbc.Parent = pb
+    local pbl = Instance.new("UIListLayout")
+    pbl.Padding = UDim.new(0, 1)
+    pbl.SortOrder = Enum.SortOrder.LayoutOrder
+    pbl.Parent = pb
+
+    local rows = {}
+    local function row(i)
+        if rows[i] then return rows[i] end
+        local l = Instance.new("TextLabel")
+        l.Size = UDim2.new(1, -6, 0, 15)
+        l.Position = UDim2.new(0, 3, 0, 0)
+        l.BackgroundTransparency = 1
+        l.Font = Enum.Font.Code
+        l.TextSize = 10
+        l.TextXAlignment = Enum.TextXAlignment.Left
+        l.TextColor3 = Color3.fromRGB(200, 200, 210)
+        l.Text = ""
+        l.Parent = pb
+        rows[i] = l
+        return l
+    end
+
+    local function fmtN(n)
+        n = tonumber(n) or 0
+        if n >= 1e9 then return string.format("%.1fB", n / 1e9) end
+        if n >= 1e6 then return string.format("%.1fM", n / 1e6) end
+        if n >= 1e3 then return string.format("%.1fK", n / 1e3) end
+        return tostring(math.floor(n))
+    end
+
+    -- cập nhật ~2 lần/giây (không quét mỗi frame cho nhẹ)
+    local acc, lastScan = 0, 0
+    RunService.Heartbeat:Connect(function(dt)
+        acc = acc + (dt or 0)
+        if acc < 0.5 then return end
+        acc = 0
+        lastScan = lastScan + 1
+
+        local okScan, tbl, st = pcall(scanCached, true)
+        if not okScan then
+            fail.Text = "Lỗi quét: " .. tostring(tbl)
+            return
+        end
+        tbl = tbl or {}
+        st  = st or {}
+
+        local myTeam = getTeamName(LP)
+        local t = tbl[1]
+        if t then
+            fail.Text = string.format(
+                "Mục tiêu: %s\n%d studs · Bounty %s · %d mục tiêu trong tầm",
+                t.plr.Name, math.floor(t.dist), fmtN(t.bounty), #tbl)
+        else
+            local nearTxt = (st.nearest and st.nearest < math.huge)
+                and string.format("%d studs (%s)", math.floor(st.nearest), tostring(st.nearestName))
+                or "—"
+            fail.Text = string.format(
+                "KHÔNG có mục tiêu\ntổng %d người · cùng team %d · ngoài tầm %d · chết/chưa load %d\ngần nhất: %s · team mày: %s",
+                st.total or 0, st.team or 0, st.out or 0, (st.dead or 0) + (st.nochar or 0),
+                nearTxt, myTeam)
+        end
+
+        -- danh sách người chơi
+        local shown = 0
+        for i = 1, math.min(#tbl, 8) do
+            local e = tbl[i]
+            shown = i
+            local l = row(i)
+            l.Text = string.format("%-13s %5d  B:%s", string.sub(e.plr.Name, 1, 13), math.floor(e.dist), fmtN(e.bounty))
+            l.TextColor3 = (i == 1) and Color3.fromRGB(200, 130, 255) or Color3.fromRGB(190, 190, 200)
+        end
+        for i = shown + 1, #rows do rows[i].Text = "" end
+        if shown == 0 then
+            row(1).Text = "(trống - xem lý do ở trên)"
+            row(1).TextColor3 = Color3.fromRGB(150, 150, 160)
+        end
+        pb.CanvasSize = UDim2.new(0, 0, 0, (#rows > 0 and math.max(shown, 1) or 1) * 16)
+    end)
+
+    return gui
+end
+
+--========================= INIT =========================
+if C.BoostFPS then boostFPS() end
+makeGUI()
+
+task.spawn(mainLoop)
+task.spawn(raceLoop)
+task.spawn(function()
+    while true do task.wait(60) antiAFK() end
+end)
+
+notify("TrashHub", "Đã load - no key, no webhook ✅", 5)
+print("[TrashHub] Loaded | Mode:", C.Mode, "| Team:", S.Team)
